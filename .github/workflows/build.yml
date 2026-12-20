@@ -1,0 +1,17 @@
+name: CableLab
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CableLab-unsigned
+          path: CableLab-unsigned.ipa
+          if-no-files-found: error

@@ -11,19 +11,25 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2</string>
+	<string>0.3</string>
 	<key>CFBundleSupportedPlatforms</key>
 	<array>
 		<string>iPhoneOS</string>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>MinimumOSVersion</key>
 	<string>16.0</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_cablelab._tcp</string>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>用于访问通过 USB 连接的相机或 iPhone，读取选定媒体进行测速。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>仅在有线接口发现另一台 CableLab 并传输内存测试数据。</string>
 	<key>UIDeviceFamily</key>
 	<array>
 		<integer>1</integer>

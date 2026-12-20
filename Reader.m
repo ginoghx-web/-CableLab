@@ -13,31 +13,50 @@
     double start;
     BOOL running;
 }
+- (long long)lengthAt:(NSInteger)i { return i>=0 && i<files.count ? files[i].fileSize : 0; }
+- (long long)plannedBytes { return goal; }
 - (NSString *)inspect {
     void *lib=dlopen("/System/Library/Frameworks/IOKit.framework/IOKit",RTLD_LAZY);
     if(!lib) return @"系统未开放 IOKit";
     CFMutableDictionaryRef (*match)(const char *)=dlsym(lib,"IOServiceMatching");
-    unsigned (*get)(unsigned,CFDictionaryRef)=dlsym(lib,"IOServiceGetMatchingService");
+    int (*enumerate)(unsigned,CFDictionaryRef,unsigned *)=dlsym(lib,"IOServiceGetMatchingServices");
+    unsigned (*next)(unsigned)=dlsym(lib,"IOIteratorNext");
+    unsigned (*first)(unsigned,CFDictionaryRef)=dlsym(lib,"IOServiceGetMatchingService");
     CFTypeRef (*readKey)(unsigned,CFStringRef,CFAllocatorRef,unsigned)=dlsym(lib,"IORegistryEntryCreateCFProperty");
     int (*releaseIO)(unsigned)=dlsym(lib,"IOObjectRelease");
     NSMutableArray *out=[NSMutableArray array];
-    if(match && get && readKey && releaseIO){
-        for(NSString *cls in @[@"IOUSBHostDevice",@"AppleUSBDeviceController",@"IOAccessoryManager",@"AppleHPMDevice"]){
-            CFDictionaryRef dict=match(cls.UTF8String);
-            if(!dict) continue;
-            unsigned service=get(0,dict);
-            if(!service) continue;
-            [out addObject:cls];
-            for(NSString *key in @[@"Device Speed",@"USBSpeed",@"PortSpeed",@"CableSpeed",@"CableCurrent",@"CableType",@"CableVoltage",@"CableIdentity",@"E-Marker"]){
-                id value=CFBridgingRelease(readKey(service,(__bridge CFStringRef)key,NULL,0));
-                if([value isKindOfClass:NSNumber.class] || ([value isKindOfClass:NSData.class] && [value length]<=64))
-                    [out addObject:[NSString stringWithFormat:@"%@ = %@",key,value]];
+    NSArray *keys=[@"Device Speed|USBSpeed|USB Speed|PortSpeed|Speed|LinkSpeed|CurrentSpeed|NegotiatedSpeed|IOUSBDeviceSpeed|kUSBDeviceSpeed|bcdUSB|idVendor|idProduct|bMaxPacketSize0|IOPowerManagementState|CableSpeed|CableCurrent|CableType|CableVoltage|CableIdentity|E-Marker|CableVDO|CableVDO1|CableVDO2|CableID|CableActive|CableLength|USB4Supported|ThunderboltSupported|PortType|DataRole|PowerRole|PowerSource|Voltage|Current|CurrentAvailable|CurrentRequired|PDContract|PDVoltage|PDCurrent|USBPD|ActiveCable|Connected|Orientation|PortNumber" componentsSeparatedByString:@"|"];
+    if(match && first && readKey && releaseIO) {
+        for(NSString *cls in @[@"IOUSBHostDevice",@"IOUSBHostPort",@"AppleUSBHostPort",@"AppleUSBDeviceController",@"IOAccessoryManager",@"IOAccessoryPort",@"AppleHPMDevice",@"AppleHPMPort",@"AppleTypeCPhy",@"IOThunderboltController"]){
+            unsigned iter=0, fallback=0;
+            if(enumerate && next){
+                CFDictionaryRef dict=match(cls.UTF8String);
+                if(dict) enumerate(0,dict,&iter);
             }
-            releaseIO(service);
+            for(int n=0;n<16;n++){
+                unsigned node=iter ? next(iter) : 0;
+                if(!node && n==0){
+                    CFDictionaryRef dict=match(cls.UTF8String);
+                    if(dict) node=fallback=first(0,dict);
+                }
+                if(!node) break;
+                NSString *stem=[NSString stringWithFormat:@"%@[%d]",cls,n+1];
+                [out addObject:stem];
+                for(NSString *key in keys){
+                    id val=CFBridgingRelease(readKey(node,(__bridge CFStringRef)key,NULL,0));
+                    if([val isKindOfClass:NSNumber.class] ||
+                       ([val isKindOfClass:NSData.class] && [val length]<=64) ||
+                       ([val isKindOfClass:NSString.class] && [val length]<=80 && [val rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location==NSNotFound))
+                        [out addObject:[NSString stringWithFormat:@"%@  %@ = %@",stem,key,val]];
+                }
+                releaseIO(node);
+                if(fallback) break;
+            }
+            if(iter) releaseIO(iter);
         }
     }
     dlclose(lib);
-    return out.count ? [out componentsJoinedByString:@"\n"] : @"未取得可见服务。可能受系统权限限制。";
+    return out.count ? [out componentsJoinedByString:@"\n"] : @"没有可见的服务或属性";
 }
 - (void)emit:(NSString *)msg {
     if(self.update) self.update(msg,names ?: @[],count,start ? NSProcessInfo.processInfo.systemUptime-start : 0,running);
@@ -87,16 +106,22 @@
     if(d!=cam || running) return;
     NSMutableArray *list=[NSMutableArray array], *labels=[NSMutableArray array];
     for(ICCameraFile *f in d.mediaFiles){
-        if(![f isKindOfClass:ICCameraFile.class] || f.fileSize<100000000) continue;
+        if(![f isKindOfClass:ICCameraFile.class] || f.fileSize<10000000) continue;
         [list addObject:f];
-        [labels addObject:[NSString stringWithFormat:@"%@ · %.0f MB",f.name ?: @"媒体文件",f.fileSize/1e6]];
+
     }
+    [list sortUsingComparator:^NSComparisonResult(ICCameraFile *a, ICCameraFile *b){
+        return [@(b.fileSize) compare:@(a.fileSize)];
+    }];
+    [labels removeAllObjects];
+    for(ICCameraFile *f in list) [labels addObject:[NSString stringWithFormat:@"%@ · %.0f MB",f.name ?: @"媒体文件",f.fileSize/1e6]];
     files=list; names=labels;
-    [self emit:list.count ? @"选择本地视频，建议至少 1 GB" : @"没有找到 100 MB 以上的文件"];
+    [self emit:list.count ? @"选择本地视频，建议至少 1 GB" : @"没有找到 10 MB 以上的文件"];
 }
 - (void)run:(NSInteger)i {
     if(running || i<0 || i>=files.count) return;
-    running=YES; generation++; count=0; goal=MIN(files[i].fileSize,4000000000LL);
+    if(self.offsetBytes<0 || self.offsetBytes>=files[i].fileSize || self.limitBytes<=0) { [self finish:@"区间无效"]; return; }
+    running=YES; generation++; count=0; goal=MIN(files[i].fileSize-self.offsetBytes,self.limitBytes);
     start=NSProcessInfo.processInfo.systemUptime;
     [self emit:@"分段读取中"]; [self chunk:files[i]];
 }
@@ -105,8 +130,8 @@
         [self finish:@"本机过热，已停止"]; return;
     }
     NSUInteger token=generation, seq=++sequence;
-    long long length=MIN(goal-count,8388608LL);
-    [file requestReadDataAtOffset:count length:length completion:^(NSData *data,NSError *e){
+    long long length=MIN(goal-count,MAX(1048576LL,MIN(self.blockBytes,67108864LL)));
+    [file requestReadDataAtOffset:(self.offsetBytes+count) length:length completion:^(NSData *data,NSError *e){
         long long size=data.length;
         dispatch_async(dispatch_get_main_queue(),^{
             if(token!=self->generation || seq!=self->sequence) return;
